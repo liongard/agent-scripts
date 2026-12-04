@@ -9,6 +9,8 @@
 #   the README under LINK.
 #   - If the agent is already installed and running, upgrades it when the package is newer and
 #     otherwise exits 0 without changes. An upgrade keeps the existing registration.
+#   - FORCE_REINSTALL=true (off by default) removes an installed agent and its identity after the
+#     package is downloaded and checked, then installs fresh with this script's values as a new device.
 #   - Downloads the Intel or Apple Silicon package (or uses PKG_PATH) and checks its size and
 #     Liongard signature.
 #   - Installs Rosetta 2 only when the Intel package is used on Apple Silicon.
@@ -21,7 +23,7 @@
 #   Requires:     root, macOS on Intel or Apple Silicon.
 #                 Liongard agent install token (key and secret).
 #   Author:       Liongard Partner Support
-#   Last updated: 2026-10-29
+#   Last updated: 2026-12-03
 #
 # LINK
 #   https://github.com/liongard/agent-scripts/blob/main/macos/README.md
@@ -49,7 +51,7 @@
 #   Leave the optional values blank if you don't use them. The script stops if one starts with
 #   REPLACE_WITH_.
 #
-# NAME, ENVIRONMENT and AGENT_DESCRIPTION only apply to a new install. The package skips
+# NAME, ENVIRONMENT and AGENT_DESCRIPTION only apply to a new install (or FORCE_REINSTALL=true). The package skips
 # registration when /Library/Liongard/.config.json already exists. An upgrade of a running agent
 # uses only MAC_ARCHITECTURE and PKG_PATH; it keeps the existing registration.
 #
@@ -58,6 +60,8 @@
 #   Intel package on Apple Silicon needs Rosetta 2, which the script installs if it's missing.
 # PKG_PATH (optional): full path to a .pkg already on this Mac, for example one staged by your MDM.
 #   When set, the script installs it instead of downloading.
+# FORCE_REINSTALL (optional): false (default) or true. When true, an installed agent is removed and
+#   installed fresh as a new device with the values above. The old platform record stays, offline.
 
 INSTANCE_URL=REPLACE_WITH_INSTANCE_URL
 ACCESS_KEY_ID=REPLACE_WITH_ACCESS_KEY_ID
@@ -67,6 +71,7 @@ ENVIRONMENT=
 AGENT_DESCRIPTION=
 MAC_ARCHITECTURE=auto
 PKG_PATH=
+FORCE_REINSTALL=false
 
 ####################################################################################################
 #                                     Installation Logic                                           #
@@ -86,6 +91,11 @@ AGENT_PLIST=/Library/LaunchDaemons/com.liongard.liongard-agent.plist
 AGENT_SERVICE=system/com.liongard.liongard-agent
 AGENT_CONFIG=/Library/Liongard/.config.json
 AGENT_BINARY=/Library/Liongard/LiongardAgent
+AGENT_DIR=/Library/Liongard
+# Used by FORCE_REINSTALL, the same steps as LGAgentUninstall-macOS.sh.
+AGENT_LABELS=(com.liongard.liongard-agent com.liongard.liongard-agent-updater)
+AGENT_RECEIPTS=(com.liongard.LiongardAgent com.liongard.liongard-agent.app)
+IDENTITY_FILE=/etc/liongard-agent/.machine-guid
 
 # The .pkg reads these six fixed paths, so every run clears them (refusing symlinks and files
 # not owned by root), writes them root-only, and deletes them on exit.
@@ -215,10 +225,22 @@ fi
 
 umask 077
 
+case "$FORCE_REINSTALL" in
+  true|false) ;;
+  *)
+    log_error "FORCE_REINSTALL must be true or false (got '$FORCE_REINSTALL')."
+    exit 1
+    ;;
+esac
+
 # A running agent is upgraded only if its version can be read and the package turns out to be
 # newer. The package version is checked after the download.
 UPGRADE_FROM=""
-if agent_running
+FORCED=0
+if [ "$FORCE_REINSTALL" = "true" ] && { agent_running || [ -e "$AGENT_DIR" ] || [ -e "$AGENT_PLIST" ]; }
+then
+  FORCED=1
+elif agent_running
 then
   if ! version_valid "$(installed_version)"
   then
@@ -248,7 +270,8 @@ do
 done
 
 # Without an existing config the package registers a new agent, which needs all three values.
-if [ ! -f "$AGENT_CONFIG" ]
+# FORCE_REINSTALL registers again, so it needs them too.
+if [ ! -f "$AGENT_CONFIG" ] || [ "$FORCED" = "1" ]
 then
   missing=""
   for setting in INSTANCE_URL ACCESS_KEY_ID ACCESS_KEY_SECRET
@@ -260,7 +283,7 @@ then
   done
   if [ -n "$missing" ]
   then
-    log_error "$missing must be set for a new install (blank or still a REPLACE_WITH_* placeholder)."
+    log_error "$missing must be set for a new install or FORCE_REINSTALL=true (blank or still a REPLACE_WITH_* placeholder)."
     exit 1
   fi
 fi
@@ -290,6 +313,12 @@ then
   fi
   INSTANCE_URL="${instance}.app.liongard.com"
   log_info "Liongard instance: $INSTANCE_URL"
+fi
+
+if [ "$FORCED" = "1" ]
+then
+  if agent_running; then running=yes; else running=no; fi
+  log_info "A Liongard Agent is installed (version $(installed_version), running: $running). FORCE_REINSTALL=true: it will be removed and installed fresh after the package is downloaded and checked."
 fi
 
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]
@@ -527,6 +556,127 @@ then
       exit 1
     fi
   fi
+fi
+
+# True when the group or other users can write to the path, or its mode can't be read.
+writable_by_others() {
+  local mode
+  mode=$(stat -f %Lp "$1" 2>/dev/null) || return 0
+  [ $(( 8#$mode & 8#022 )) -ne 0 ]
+}
+
+agent_leftovers() {
+  local label receipt
+  for label in "${AGENT_LABELS[@]}"
+  do
+    if launchctl print "system/$label" > /dev/null 2>&1
+    then
+      echo "Loaded service system/$label"
+    fi
+    if [ -e "/Library/LaunchDaemons/$label.plist" ]
+    then
+      echo "LaunchDaemon /Library/LaunchDaemons/$label.plist"
+    fi
+  done
+  if pgrep -f "^$AGENT_DIR/" > /dev/null 2>&1
+  then
+    echo "Processes running from $AGENT_DIR"
+  fi
+  if [ -e "$AGENT_DIR" ]
+  then
+    echo "Folder $AGENT_DIR"
+  fi
+  for receipt in "${AGENT_RECEIPTS[@]}"
+  do
+    if pkgutil --pkg-info "$receipt" > /dev/null 2>&1
+    then
+      echo "Package receipt $receipt"
+    fi
+  done
+}
+
+# FORCE_REINSTALL: the local removal steps of LGAgentUninstall-macOS.sh. Stops if anything is left.
+lg_remove_agent() {
+  local pkg_uninstall="$AGENT_DIR/uninstall.sh" label receipt left
+  log_warn "FORCE_REINSTALL=true: the agent is removed and registers as a new device with this script's access key. The old platform record stays, offline, in the tenant that owns it; remove it in the Liongard UI."
+  if [ -e "$pkg_uninstall" ] \
+    && { [ -L "$AGENT_DIR" ] || [ ! -O "$AGENT_DIR" ] || writable_by_others "$AGENT_DIR"; }
+  then
+    log_warn "$AGENT_DIR is a symlink or can be changed by users other than root, so $pkg_uninstall was not run."
+  elif [ -f "$pkg_uninstall" ] && [ ! -L "$pkg_uninstall" ] && [ -O "$pkg_uninstall" ] \
+    && ! writable_by_others "$pkg_uninstall"
+  then
+    log_info "Running $pkg_uninstall"
+    /bin/zsh "$pkg_uninstall" < /dev/null
+    log_info "$pkg_uninstall exited with $?. Completing the removal."
+  elif [ -e "$pkg_uninstall" ]
+  then
+    log_warn "$pkg_uninstall isn't a root-owned file that only root can change, so it was not run."
+  fi
+
+  for label in "${AGENT_LABELS[@]}"
+  do
+    if launchctl print "system/$label" > /dev/null 2>&1
+    then
+      log_info "Stopping system/$label"
+      launchctl bootout "system/$label" > /dev/null 2>&1 || log_warn "launchctl bootout system/$label failed."
+    fi
+    if [ -e "/Library/LaunchDaemons/$label.plist" ] || [ -L "/Library/LaunchDaemons/$label.plist" ]
+    then
+      log_info "Removing /Library/LaunchDaemons/$label.plist"
+      rm -f "/Library/LaunchDaemons/$label.plist" || log_warn "could not remove /Library/LaunchDaemons/$label.plist."
+    fi
+  done
+
+  if pkill -f "^$AGENT_DIR/" > /dev/null 2>&1
+  then
+    log_info "Stopped processes running from $AGENT_DIR."
+    sleep 2
+    pkill -9 -f "^$AGENT_DIR/" > /dev/null 2>&1
+  fi
+
+  if [ -e "$AGENT_DIR" ] || [ -L "$AGENT_DIR" ]
+  then
+    log_info "Removing $AGENT_DIR"
+    rm -rf "$AGENT_DIR" || log_warn "could not remove $AGENT_DIR."
+  fi
+
+  for receipt in "${AGENT_RECEIPTS[@]}"
+  do
+    if pkgutil --pkg-info "$receipt" > /dev/null 2>&1
+    then
+      log_info "Forgetting package receipt $receipt"
+      pkgutil --forget "$receipt" > /dev/null 2>&1 || log_warn "pkgutil --forget $receipt failed."
+    fi
+  done
+
+  left=$(agent_leftovers)
+  if [ -n "$left" ]
+  then
+    log_error "the existing Liongard Agent could not be fully removed. Not installing. Left on this Mac:"
+    echo "$left" | while read -r line; do log_error "  - $line"; done
+    exit 1
+  fi
+  log_info "The existing Liongard Agent was removed."
+}
+
+# FORCE_REINSTALL only, after the removal. With no identity file and no config,
+# the package mints a new identity, so the agent registers as a new device.
+lg_reset_identity() {
+  local old=""
+  if [ -f "$IDENTITY_FILE" ]; then old=$(tr -d '[:space:]' < "$IDENTITY_FILE" 2>/dev/null); fi
+  if ! rm -f "$IDENTITY_FILE" "$IDENTITY_FILE.tmp" || [ -e "$IDENTITY_FILE" ] || [ -L "$IDENTITY_FILE" ]
+  then
+    log_error "the agent was removed, but its identity $IDENTITY_FILE could not be deleted. Not installing, because the agent would register as the old device."
+    exit 1
+  fi
+  log_info "FORCE_REINSTALL: removed agent identity ${old:-(none found)} ($IDENTITY_FILE). The agent will register as a new device."
+}
+
+if [ "$FORCED" = "1" ]
+then
+  lg_remove_agent
+  lg_reset_identity
 fi
 
 # Stops if the package's values file appeared during the run.

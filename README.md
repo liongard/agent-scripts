@@ -10,13 +10,17 @@ Scripts that install, upgrade and remove the Liongard Agent on Windows, Linux an
 | Windows | Host will run the network discovery inspector (needs Npcap and Visual C++) | `LGAgentInstall-EXE-Simple.ps1` | [Windows](windows/README.md) |
 | Windows | You want the environment name checked through the Liongard API and a full transcript log | `LGAgentInstall-MSI-Advanced.ps1` or `LGAgentInstall-EXE-Advanced.ps1` | [Windows](windows/README.md) |
 | Windows | Agent is old, broken, partly uninstalled or corrupt | `LGAgentCleanInstall-MSI-Simple.ps1` | [Windows](windows/README.md) |
+| Windows | Reinstall a healthy agent fresh, for example to move it from another partner | `LGAgentCleanInstall-MSI-Simple.ps1` with `$ForceReinstall = $true` | [Windows](windows/README.md#forced-reinstall-clean-install-only) |
 | Windows | Remove the agent from the endpoint | `LGAgentUninstall-Simple.ps1` | [Windows](windows/README.md) |
 | Windows | Remove the agent and also delete its record from the Liongard platform | `LGAgentUninstall-Advanced.ps1` | [Windows](windows/README.md) |
 | Linux | Install (x64 or arm64; `.deb`, `.rpm`, `.run` or `.sh`) | `LGAgentInstall-Linux.sh` | [Linux](linux/README.md) |
+| Linux | Reinstall a healthy agent fresh, for example to move it from another partner | `LGAgentInstall-Linux.sh` with `FORCE_REINSTALL=true` | [Linux](linux/README.md#forced-reinstall) |
 | Linux | Remove the agent from the endpoint | `LGAgentUninstall-Linux.sh` | [Linux](linux/README.md) |
 | macOS | Install or upgrade (Intel or Apple Silicon) | `LGAgentInstall-macOS.sh` | [macOS](macos/README.md) |
+| macOS | Reinstall an installed agent fresh, for example to move it from another partner | `LGAgentInstall-macOS.sh` with `FORCE_REINSTALL=true` | [macOS](macos/README.md#forced-reinstall) |
 | macOS | Remove the agent from the Mac | `LGAgentUninstall-macOS.sh` | [macOS](macos/README.md) |
 
+- **Forced reinstall:** the agent always registers as a new device, even with a token for the same partner. The old record stays in the platform, offline, in whichever tenant owns it; remove it in the Liongard UI. Every run with force on removes and reinstalls the agent, so turn it off after the reinstall.
 - **Simple or Advanced (Windows):** Simple scripts make no Liongard API calls and need only an agent install token (Uninstall Simple needs none). Advanced scripts also need an API token, which they use to match the environment name before installing, or, for Uninstall Advanced, to delete the agent's platform record.
 - **MSI or EXE (Windows):** the EXE bundle adds Visual C++ and Npcap, which the network discovery inspector needs. Otherwise use the MSI.
 
