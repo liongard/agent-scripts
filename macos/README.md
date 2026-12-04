@@ -11,7 +11,7 @@
 
 What the install script does, in order:
 
-1. **If the agent is already installed and running,** it reads the installed version from `/Library/Liongard/.config.json` (`AGENT_VERSION`). If it can't read it, the script exits `0` without changes. Otherwise it continues with the steps below to get the package and compares versions before installing anything (see [Upgrades](#upgrades)).
+1. **If the agent is already installed and running** (and `FORCE_REINSTALL` is `false`), it reads the installed version from `/Library/Liongard/.config.json` (`AGENT_VERSION`). If it can't read it, the script exits `0` without changes. Otherwise it continues with the steps below to get the package and compares versions before installing anything (see [Upgrades](#upgrades)).
 2. Picks the package for the Mac's CPU, using `sysctl -n hw.optional.arm64`, which is correct even under Rosetta:
    - Intel: `https://agents.static.liongard.com/LiongardAgent-lts.pkg`
    - Apple Silicon: `https://agents.static.liongard.com/LiongardAgent-lts-arm64.pkg`
@@ -45,6 +45,12 @@ The installed version must be older than the package in both the agent config an
 
 If the agent is installed but not running, the script installs the package over the existing config, whatever its version, and the existing registration is kept.
 
+## Forced reinstall
+
+An installed agent keeps its registration, so by default running the script over it never removes or re-registers it. To reinstall an installed agent fresh, for example to move Macs from another partner, set `FORCE_REINSTALL=true` with the `INSTANCE_URL`, `ACCESS_KEY_ID` and `ACCESS_KEY_SECRET` (all three are required; a missing one stops the script with exit `1` before anything changes). When an agent is installed (running or not), the script downloads and checks the package as usual (if that fails, it exits without removing anything), logs a WARN that the agent registers as a new device, removes the agent with the same steps as `LGAgentUninstall-macOS.sh` steps 1 to 4 (if anything is left, it lists it and exits `1` without installing), deletes the agent identity `/etc/liongard-agent/.machine-guid` and logs the old value (if it can't, it exits `1` without installing), installs fresh with your settings and confirms it's running.
+
+The package then creates a new MachineGuid, so the agent always registers as a new device with a new ID, even with an access key for the same partner. The old record stays in the platform, offline, in whichever tenant owns it; the script never deletes it, so remove it in the Liongard UI. Every run with `FORCE_REINSTALL=true` reinstalls the agent, so set it back to `false` after the reinstall.
+
 ## Requirements
 
 - Run as **root**.
@@ -75,8 +81,9 @@ The script ships with `REPLACE_WITH_*` placeholders for these. For a new install
 | `AGENT_DESCRIPTION` | None | Agent description. Needs agent package 5.5.0 or newer. |
 | `MAC_ARCHITECTURE` | `auto` | `auto` picks the package for the Mac's CPU. `x64` or `arm64` forces one. Ignored when `PKG_PATH` is set, because the package's own architecture is used. |
 | `PKG_PATH` | None | Full path to a `.pkg` already on the Mac, for example one your MDM staged. The script installs it instead of downloading. |
+| `FORCE_REINSTALL` | `false` | `true` removes an installed agent after the package is checked and installs it fresh as a new device with your settings, on every run. Any value other than `true` or `false` stops the script with exit code `1`. See [Forced reinstall](#forced-reinstall). |
 
-`NAME`, `ENVIRONMENT` and `AGENT_DESCRIPTION` are blank by default. Leave them blank if you don't use them: the script stops with exit code `1` if one starts with `REPLACE_WITH_`. They apply only to a new install. The package skips registration when `/Library/Liongard/.config.json` already exists, so changing them and running the script again doesn't change an existing agent.
+`NAME`, `ENVIRONMENT` and `AGENT_DESCRIPTION` are blank by default. Leave them blank if you don't use them: the script stops with exit code `1` if one starts with `REPLACE_WITH_`. They apply only to a new install (or a [forced reinstall](#forced-reinstall)). The package skips registration when `/Library/Liongard/.config.json` already exists, so changing them and running the script again doesn't change an existing agent.
 
 ### Missing environment
 
@@ -114,9 +121,9 @@ Current behavior. Standard exit codes across all scripts are planned in [#11](ht
 
 | Code | Meaning |
 |---|---|
-| `0` | The agent is installed and running: newly installed, upgraded, or already running at the same or a newer version. |
+| `0` | The agent is installed and running: newly installed, upgraded, force-reinstalled, or already running at the same or a newer version. |
 | `installer` exit code | `installer` failed. |
-| `1` | Any other failure: not root, a missing required value, a failed download or package check, or the agent not running (or not restarting) after the install or upgrade. |
+| `1` | Any other failure: not root, a missing required value, a failed download or package check, an agent or identity that `FORCE_REINSTALL=true` couldn't fully remove, or the agent not running (or not restarting) after the install or upgrade. |
 
 ## Logs and files
 
