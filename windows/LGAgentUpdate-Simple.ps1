@@ -10,6 +10,8 @@
     - Stops without changes when no agent is installed, or when it is already at $TargetVersion or newer.
     - Changes nothing itself: no download, no install, no uninstall, no files written. Output goes to the
       console (your RMM's script output).
+    - After an update, notes when the agent has no MachineID (agents first installed before 5.3): reinstalling
+      such an agent later may create a duplicate record.
     Exit codes: 0 updated or already current, 1 the update failed or the version did not change,
     2 skipped (unsupported Windows version, or no agent installed). Details are in the README under .LINK.
 
@@ -29,8 +31,8 @@
 $TargetVersion  = '5.5.0'   # Agents at this version or newer are left alone.
 $TimeoutMinutes = 20        # How long to wait for the updater to finish.
 
-$TaskPath = '\Liongard\'
-$TaskName = 'LiongardAgentUpdater'
+$TaskFolder = '\Liongard'
+$TaskName   = 'LiongardAgentUpdater'
 
 function Write-LG([string]$Message) { Write-Output ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message) }
 
@@ -51,9 +53,21 @@ function Get-LGVersion {   # Highest DisplayVersion of the 'Liongard Agent' unin
     $pick | Sort-Object Version -Descending | Select-Object -First 1 -ExpandProperty Version
 }
 
-function Test-LGBusy {   # Updater task running, updater process running, or a Windows Installer process working on a Liongard package.
-    $task = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($task -and $task.State -eq 'Running') { return $true }
+function Get-LGTask {   # The updater task through the Task Scheduler COM API (Get-ScheduledTask can hang). $null when it doesn't exist.
+    try { $ts = New-Object -ComObject Schedule.Service; $ts.Connect(); $ts.GetFolder($TaskFolder).GetTask($TaskName) } catch { $null }
+}
+
+function Test-LGHasMachineId {   # The agent's identity value; agents first installed before 5.3 don't have it.
+    foreach ($view in 'Registry32', 'Registry64') {
+        $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view).OpenSubKey('SOFTWARE\Liongard\LiongardAgent\MachineID')
+        if ($k -and $k.GetValue('AgentGuid')) { return $true }
+    }
+    $false
+}
+
+function Test-LGBusy {   # Updater task queued or running, updater process running, or a Windows Installer process working on a Liongard package.
+    $task = Get-LGTask   # Missing for a few seconds mid-upgrade, while the MSI re-creates it.
+    if ($task -and $task.State -in 2, 4) { return $true }   # 2 = queued, 4 = running
     if (Get-Process -Name 'LiongardAgentUpdater' -ErrorAction SilentlyContinue) { return $true }
     [bool](Get-CimInstance Win32_Process -Filter "Name = 'msiexec.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match '(?i)liongard' })
 }
@@ -90,16 +104,20 @@ if ($before -ge [version]$TargetVersion) {
 }
 
 # ---- 4. Run the updater ----
-$task = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
+$task = Get-LGTask
 if (-not $task) {
-    Write-LG "The updater task $TaskPath$TaskName is missing, so the agent can't update itself. Run LGAgentCleanInstall-MSI-Simple.ps1 instead."
+    Write-LG "The updater task $TaskFolder\$TaskName is missing, so the agent can't update itself. Run LGAgentCleanInstall-MSI-Simple.ps1 instead."
     exit 1
 }
-foreach ($a in @($task.Actions)) { Write-LG ("Updater task runs: " + ("$($a.Execute) $($a.Arguments)").Trim()) }
-if ($task.State -eq 'Running') {
+foreach ($a in @($task.Definition.Actions)) { if ($a.Type -eq 0) { Write-LG ("Updater task runs: " + ("$($a.Path) $($a.Arguments)").Trim()) } }
+if ($task.State -eq 1) {
+    Write-LG "Could not start the updater task: $TaskFolder\$TaskName is disabled. Enable it, or run LGAgentCleanInstall-MSI-Simple.ps1 instead."
+    exit 1
+}
+if ($task.State -in 2, 4) {
     Write-LG 'The updater task is already running. Waiting for it to finish.'
 } else {
-    try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction Stop; Write-LG 'Started the updater task.' }
+    try { [void]$task.Run($null); Write-LG 'Started the updater task.' }
     catch { Write-LG "Could not start the updater task: $($_.Exception.Message)"; exit 1 }
 }
 
@@ -116,14 +134,14 @@ if ($idle -lt 6) { Write-LG "The updater was still running after $TimeoutMinutes
 
 # ---- 6. Result ----
 $after = Get-LGVersion
-$info = Get-ScheduledTaskInfo -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
 $service = Get-Service -Name 'roaragent.exe' -ErrorAction SilentlyContinue
-Write-LG ("Updater task last result: {0}. Agent service: {1}." -f $(if ($info) { '0x{0:X}' -f $info.LastTaskResult } else { 'unknown' }), $(if ($service) { $service.Status } else { 'not found' }))
+Write-LG "Agent service: $(if ($service) { $service.Status } else { 'not found' })."
 if ($after -and $after -gt $before) {
     Write-LG "Updated the agent from $before to $after."
     if ($after -lt [version]$TargetVersion) { Write-LG "WARN: $after is still older than $TargetVersion. The updater installs the version Liongard currently offers." }
+    if (-not (Test-LGHasMachineId)) { Write-LG 'NOTE: this agent has no MachineID (it was first installed before 5.3). Reinstalling it later may create a duplicate record in Liongard; update it in place with this script instead.' }
     exit 0
 }
 Write-LG "The agent version did not change (still $(if ($after) { $after } else { 'not found' }))."
-Write-LG 'Check the updater logs in C:\ProgramData\LionGard\Cache, or run LGAgentDiag.ps1 and send the bundle to Liongard Partner Support.'
+Write-LG 'Check the updater install logs (LiongardAgent<version>*.log) in C:\ProgramData\LionGard\Cache, or run LGAgentDiag.ps1 and send the bundle to Liongard Partner Support.'
 exit 1
