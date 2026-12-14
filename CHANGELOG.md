@@ -8,6 +8,10 @@ All notable changes to these scripts are documented here.
 
 - Docs: the README's "Get the scripts" section now points to the release downloads and explains how to check them against `SHA256SUMS`. CONTRIBUTING.md and CODEOWNERS no longer say a code-owner approval is required; a pull request still needs the `tests` and `shared-blocks` checks to pass.
 
+### Windows
+
+- Added `windows/LGAgentDiag.ps1` (diagnostic v2.0.0) and `windows/README-Diagnostic.md`: a read-only script that collects what Liongard support needs when an installed agent doesn't start or check in, and saves a redacted `.zip` bundle with a report that names the most likely cause. It changes nothing on the machine and needs no settings or tokens.
+
 ## 1.0.0 (2026-11-20)
 
 First public release. The scripts and a `SHA256SUMS` file are attached to the [v1.0.0 release](https://github.com/liongard/agent-scripts/releases/tag/v1.0.0).

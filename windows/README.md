@@ -1,6 +1,6 @@
 # Windows
 
-Seven PowerShell scripts that install, repair or remove the Liongard Agent on Windows. For other platforms, and for what you need before you start, see the [main README](../README.md).
+Seven PowerShell scripts that install, repair or remove the Liongard Agent on Windows, plus a read-only diagnostic script. For other platforms, and for what you need before you start, see the [main README](../README.md).
 
 ## Scripts
 
@@ -13,6 +13,7 @@ Seven PowerShell scripts that install, repair or remove the Liongard Agent on Wi
 | `LGAgentCleanInstall-MSI-Simple.ps1` | Removes an old, broken, incomplete or corrupt agent install, then installs from the MSI. A healthy agent is never cleaned up; it's upgraded only when the MSI is newer. It also reinstalls an agent the platform no longer accepts (for example, one deleted in the Liongard UI). | The agent was uninstalled but is still listed, or left its service, folder, Windows Installer entries or updater task behind, or the agent was deleted in the Liongard UI but is still installed. |
 | `LGAgentUninstall-Simple.ps1` | Removes the agent and its leftovers from the endpoint: the updater task, the EXE bundle or MSI install, processes, services, uninstall entries, orphaned Windows Installer registrations and the `LiongardInc` folders. No Liongard API calls and no settings to fill in. The agent's record stays on the platform. | Removing the agent from an endpoint. |
 | `LGAgentUninstall-Advanced.ps1` | Like Uninstall Simple, plus deeper registry cleanup (per-user uninstall entries and the Windows Installer cache) and a full transcript log. It can also delete the agent's record from the Liongard platform. | Decommissioning an endpoint and its platform record. |
+| `LGAgentDiag.ps1` | Read-only diagnostic. Collects what Liongard support needs into a `.zip` bundle and reports the most likely cause. Changes nothing. No settings and no tokens. See the [diagnostic README](README-Diagnostic.md). | The agent is installed but doesn't start or check in. |
 
 Every install script checks for an existing agent first:
 
@@ -186,6 +187,7 @@ After the installer exits, the scripts redact the installer logs in place, wheth
 | `No log file written: [...] can't be used because ...` (Uninstall Simple) | Not an error. The log folder doesn't exist yet or can't be trusted, so the output went only to the console (your RMM's script output). |
 | `The Liongard Agent is still detected` (Uninstall Simple) | The lines after it list what's left. Run the script again after a restart; if something remains, run `LGAgentUninstall-Advanced.ps1`, which also cleans per-user entries and the Windows Installer cache. |
 | An agent that keeps failing to install or upgrade | Run `LGAgentCleanInstall-MSI-Simple.ps1`, which removes broken installs before installing. |
+| The agent is installed, but doesn't start or check in | Run `LGAgentDiag.ps1` and send the bundle to Liongard Partner Support. See the [diagnostic README](README-Diagnostic.md). |
 | The RMM reports success, but the agent isn't installed | Check that your RMM records the script's exit code, and read the log paths printed at the end of the run. |
 
 For anything else, contact Liongard Partner Support with the logs from `LiongardDeploy`.
