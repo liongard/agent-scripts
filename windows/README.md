@@ -1,6 +1,6 @@
 # Windows
 
-Seven PowerShell scripts that install, repair or remove the Liongard Agent on Windows, plus a read-only diagnostic script. For other platforms, and for what you need before you start, see the [main README](../README.md).
+Eight PowerShell scripts that install, update, repair or remove the Liongard Agent on Windows, plus a read-only diagnostic script. For other platforms, and for what you need before you start, see the [main README](../README.md).
 
 ## Scripts
 
@@ -13,6 +13,7 @@ Seven PowerShell scripts that install, repair or remove the Liongard Agent on Wi
 | `LGAgentCleanInstall-MSI-Simple.ps1` | Removes an old, broken, incomplete or corrupt agent install, then installs from the MSI. A healthy agent is never cleaned up; it's upgraded only when the MSI is newer. It also reinstalls an agent the platform no longer accepts (for example, one deleted in the Liongard UI). | The agent was uninstalled but is still listed, or left its service, folder, Windows Installer entries or updater task behind, or the agent was deleted in the Liongard UI but is still installed. |
 | `LGAgentUninstall-Simple.ps1` | Removes the agent and its leftovers from the endpoint: the updater task, the EXE bundle or MSI install, processes, services, uninstall entries, orphaned Windows Installer registrations and the `LiongardInc` folders. No Liongard API calls and no settings to fill in. The agent's record stays on the platform. | Removing the agent from an endpoint. |
 | `LGAgentUninstall-Advanced.ps1` | Like Uninstall Simple, plus deeper registry cleanup (per-user uninstall entries and the Windows Installer cache) and a full transcript log. It can also delete the agent's record from the Liongard platform. | Decommissioning an endpoint and its platform record. |
+| `LGAgentUpdate-Simple.ps1` | Runs the agent's own updater (the `\Liongard\LiongardAgentUpdater` task) on an agent older than 5.5.0, waits for it, and checks the version again. Doesn't download, install or uninstall anything. No settings and no tokens. See [Updating an older agent](#updating-an-older-agent). | An older agent needs upgrading and you want to avoid a reinstall, which can create a duplicate record for agents older than 5.3.0. |
 | `LGAgentDiag.ps1` | Read-only diagnostic. Collects what Liongard support needs into a `.zip` bundle and reports the most likely cause. Changes nothing. No settings and no tokens. See the [diagnostic README](README-Diagnostic.md). | The agent is installed but doesn't start or check in. |
 
 Every install script checks for an existing agent first:
@@ -85,6 +86,22 @@ Whenever the agent is installed without an environment, the script logs a WARN b
 
 The installer's exact error text for a missing environment isn't confirmed yet. The scripts look for a line like "environment ... does not exist" in the installer log; the pattern will be tightened once the real message is known.
 
+## Updating an older agent
+
+Reinstalling an agent older than 5.3.0 (uninstall, then install) can create a second record for the same device in Liongard. `LGAgentUpdate-Simple.ps1` tries the gentler route first: it starts the updater the agent already has, the same one its `\Liongard\LiongardAgentUpdater` scheduled task runs once a day, so the agent upgrades in place and keeps its record.
+
+What it does:
+
+1. Stops (exit `2`) on Windows 7 and older and on Windows Server 2012 R2 and older, which the agent doesn't support.
+2. Reads the installed version from the `Liongard Agent` uninstall entry. No agent: stops (exit `2`). Already at `$TargetVersion` (default `5.5.0`) or newer: exits `0` with no changes.
+3. Starts the updater task (or, if it's already running, waits for that run). If the task is missing, the agent can't update itself: the script exits `1`, and the Clean install script is the next step.
+4. Waits until the updater and any Windows Installer work on the agent have finished, up to `$TimeoutMinutes` (default `20`).
+5. Reads the version again. Higher: exit `0`. Unchanged: exit `1`, with the updater task's last result and where to look next.
+
+The updater installs the version Liongard currently offers, so the new version may be above `$TargetVersion`. The script changes nothing itself and writes no files: all output goes to the console, which your RMM captures. Run it as SYSTEM, like the other scripts, and allow at least `$TimeoutMinutes` in your RMM's timeout.
+
+If the version doesn't change, run `LGAgentDiag.ps1` (see the [diagnostic README](README-Diagnostic.md)) and send the bundle to Liongard Partner Support before you reinstall.
+
 ## How remote deletion picks the agent
 
 With `$RemoveAgentFromPlatform = $true`, Uninstall Advanced deletes a record only when exactly one agent matches both of these:
@@ -131,6 +148,7 @@ Current behavior. Standard exit codes across all scripts are planned in [#11](ht
 | Clean install | Installed and validated, or already up to date. msiexec `3010` and `1641` count as success and log a reboot WARN. | `1618`: another Windows Installer operation was running; run again later. msiexec's own code when msiexec fails. `1` for any other failure. Cleanup problems are logged as WARN and don't change the exit code. |
 | Uninstall Simple | The agent was removed and nothing is left, or no agent was installed. | `1` when anything is still detected afterwards (the script lists it), the script isn't elevated, or the script fails. |
 | Uninstall Advanced | The agent is no longer detected, or no agent was installed. Problems with the optional platform removal are logged as warnings. | `1` when the agent is still detected afterwards, or the script fails. |
+| Update Simple | The agent was updated, or it's already at `$TargetVersion` or newer. | `1`: the version didn't change, the updater task is missing or couldn't be started, or the script isn't elevated. `2`: skipped, because Windows is too old for the agent (Windows 7 and older, Server 2012 R2 and older) or no agent is installed. |
 
 ## Logs and files
 

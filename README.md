@@ -10,6 +10,7 @@ Scripts that install, upgrade and remove the Liongard Agent on Windows, Linux an
 | Windows | Host will run the network discovery inspector (needs Npcap and Visual C++) | `LGAgentInstall-EXE-Simple.ps1` | [Windows](windows/README.md) |
 | Windows | You want the environment name checked through the Liongard API and a full transcript log | `LGAgentInstall-MSI-Advanced.ps1` or `LGAgentInstall-EXE-Advanced.ps1` | [Windows](windows/README.md) |
 | Windows | Agent is old, broken, partly uninstalled or corrupt | `LGAgentCleanInstall-MSI-Simple.ps1` | [Windows](windows/README.md) |
+| Windows | Agent is older than 5.5.0 and you want to upgrade it in place without reinstalling (a reinstall of an agent older than 5.3.0 can create a duplicate record) | `LGAgentUpdate-Simple.ps1` | [Windows](windows/README.md#updating-an-older-agent) |
 | Windows | Remove the agent from the endpoint | `LGAgentUninstall-Simple.ps1` | [Windows](windows/README.md) |
 | Windows | Remove the agent and also delete its record from the Liongard platform | `LGAgentUninstall-Advanced.ps1` | [Windows](windows/README.md) |
 | Windows | Agent is installed but doesn't start or check in, and you want a diagnostic bundle for Liongard support (read-only) | `LGAgentDiag.ps1` | [Windows diagnostic](windows/README-Diagnostic.md) |
