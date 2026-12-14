@@ -12,6 +12,7 @@ Scripts that install, upgrade and remove the Liongard Agent on Windows, Linux an
 | Windows | Agent is old, broken, partly uninstalled or corrupt | `LGAgentCleanInstall-MSI-Simple.ps1` | [Windows](windows/README.md) |
 | Windows | Remove the agent from the endpoint | `LGAgentUninstall-Simple.ps1` | [Windows](windows/README.md) |
 | Windows | Remove the agent and also delete its record from the Liongard platform | `LGAgentUninstall-Advanced.ps1` | [Windows](windows/README.md) |
+| Windows | Agent is installed but doesn't start or check in, and you want a diagnostic bundle for Liongard support (read-only) | `LGAgentDiag.ps1` | [Windows diagnostic](windows/README-Diagnostic.md) |
 | Linux | Install (x64 or arm64; `.deb`, `.rpm`, `.run` or `.sh`) | `LGAgentInstall-Linux.sh` | [Linux](linux/README.md) |
 | Linux | Remove the agent from the endpoint | `LGAgentUninstall-Linux.sh` | [Linux](linux/README.md) |
 | macOS | Install or upgrade (Intel or Apple Silicon) | `LGAgentInstall-macOS.sh` | [macOS](macos/README.md) |
