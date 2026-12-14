@@ -11,6 +11,8 @@ All notable changes to these scripts are documented here.
 ### Windows
 
 - Added `windows/LGAgentDiag.ps1` (diagnostic v2.0.0) and `windows/README-Diagnostic.md`: a read-only script that collects what Liongard support needs when an installed agent doesn't start or check in, and saves a redacted `.zip` bundle with a report that names the most likely cause. It changes nothing on the machine and needs no settings or tokens.
+- Added `windows/LGAgentUpdate-Simple.ps1`: upgrades an agent older than `$TargetVersion` (default `5.5.0`) in place by starting its own `\Liongard\LiongardAgentUpdater` task, waits for it (default up to 20 minutes) and checks the version again, so an older agent doesn't need a reinstall that can create a duplicate record. It skips Windows 7 and older and Windows Server 2012 R2 and older, needs no settings or tokens, and writes nothing to disk. After an update it notes when the agent has no `MachineID` (agents first installed before 5.3), because reinstalling such an agent can create a duplicate. Exit codes: `0` updated or already current, `1` not updated (including a missing or disabled updater task), `2` skipped (unsupported Windows or no agent).
+- Docs: `windows/README.md` no longer says every reinstalled agent re-attaches to its record. That's true only when the agent has a `MachineID`, which agents first installed before 5.3 don't have.
 
 ## 1.0.0 (2026-11-20)
 
