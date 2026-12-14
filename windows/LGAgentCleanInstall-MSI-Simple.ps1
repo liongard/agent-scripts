@@ -3,11 +3,14 @@
     Cleans up a broken or partly removed Liongard Agent, then installs from the MSI, without Liongard API calls.
 
 .DESCRIPTION
-    For endpoints with an old, broken, incomplete or corrupt agent. A healthy agent is never cleaned up; it is upgraded only when the MSI is newer.
+    For endpoints with an old, broken, incomplete or corrupt agent. A healthy agent is never cleaned up (unless $ForceReinstall = $true); it is upgraded only when the MSI is newer.
     Set your values in the "Partner configuration" block below. Exit codes, logs and
     troubleshooting are in the README under .LINK.
     - Removes broken, incomplete or corrupt installs first by default ($CleanupPreviousAgents = $true; set it to $false to behave like MSI Simple). This includes an agent whose last 3 heartbeats the platform refused (HTTP 401, for example after it was deleted in the Liongard UI); network errors never count.
-    - Never modifies the agent identity key, so the reinstalled agent registers as the same agent.
+    - $ForceReinstall = $true (off by default) also removes a healthy agent, after the MSI download, deletes its
+      AgentGuid and installs fresh with the token in this script, so it registers as a new device. The old
+      platform record stays, offline; remove it in the Liongard UI.
+    - Otherwise never modifies the agent identity key, so a reinstalled agent registers as the same agent.
     - Downloads the MSI to a folder only SYSTEM and Administrators can access, and deletes it afterwards.
     - Passes the environment name to the installer exactly as written. If the install fails because the
       environment does not exist in Liongard, installs once more without it and logs a WARN.
@@ -17,7 +20,7 @@
     Requires:     Windows PowerShell 5.1 (64-bit), run as SYSTEM or an elevated administrator.
                   Liongard agent install token (key and secret).
     Author:       Liongard Partner Support
-    Last updated: 2026-10-29
+    Last updated: 2026-12-03
 
 .LINK
     https://github.com/liongard/agent-scripts/blob/main/windows/README.md
@@ -35,13 +38,14 @@ $IncludeEnvironmentValue = $true
 $Folder                  = $env:ProgramData               # Parent folder; the script works in <Folder>\LiongardDeploy (SYSTEM/Administrators only)
 $InstallerUrl            = "https://agents.static.liongard.com/LiongardAgent-lts.msi"
 $CleanupPreviousAgents   = $true                              # Removes outdated, broken, incomplete or corrupt Liongard Agent installs before installing. Set to $false to behave like LGAgentInstall-MSI-Simple.ps1 (its install-state rules and lighter cleanup).
+$ForceReinstall          = $false                             # $true or $false. $true removes a healthy agent too and installs it fresh as a new device with the token above. The old platform record stays, offline.
 
 # ---- Install-state rules (compact equivalent of the advanced scripts' shared block) ----
 $Roots      = 'C:\Program Files (x86)\LiongardInc', 'C:\Program Files\LiongardInc'
 $Service    = 'roaragent.exe'
 $Task       = '\Liongard\LiongardAgentUpdater'
 $LegacyCode = '{1D89F069-B48B-4191-8810-2364C29EC039}'   # Fallback only; the ProductCode changes per version.
-$Protected  = 'HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Liongard', 'HKEY_LOCAL_MACHINE\SOFTWARE\Liongard'   # Agent identity: never modified.
+$Protected  = 'HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Liongard', 'HKEY_LOCAL_MACHINE\SOFTWARE\Liongard'   # Agent identity: cleanup never modifies it. Only Invoke-LGIdentityReset ($ForceReinstall) deletes AgentGuid.
 # Missing-environment retry. UNCONFIRMED: the installer's exact error text for an environment that
 # does not exist in Liongard is not known yet; this pattern is a best guess and will be tightened once
 # QA captures the real message. Only a failed install whose log matches it is retried (once, without
@@ -631,9 +635,23 @@ function Remove-LGStoredCredential {   # (d) Disabled until dev confirms that a 
     $failed = @($targets | Where-Object { $store::Delete($_) -notin 0, 1168 }).Count
     Write-LGLog "Credential Manager cleanup: found $($targets.Count), removed $($targets.Count - $failed), failed $failed (Generic, UserName 'LiongardAgent\AgentKey')."
 }
-function Invoke-LGStaleCleanup($State, [switch]$Simple) {   # (c) Never for a Healthy install. -Simple: only MSI Simple's steps (service, MSI uninstall entries, folder; credentials step disabled, #8).
-    if ($State.State -ne 'Stale') { throw "Stale cleanup refused for state '$($State.State)'." }
-    Write-LGLog "Stale install detected: cleaning up before a fresh install$(if ($Simple) { ' (MSI Simple cleanup only)' })."
+function Open-LGIdentityKey([string]$View, [string]$SubKey, [bool]$Writable) { [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $View).OpenSubKey($SubKey, $Writable) }
+function Invoke-LGIdentityReset {   # $ForceReinstall only, after the removal. The MSI reads or heals AgentGuid from these 3 places and mints a new one when all are empty.
+    $spots = @('Registry32', 'SOFTWARE\Liongard\LiongardAgent\MachineID'), @('Registry64', 'SOFTWARE\Liongard\LiongardAgent\MachineID'), @('Registry64', 'SOFTWARE\Liongard\LiongardAgent')
+    $old = @(); $left = @()
+    foreach ($s in $spots) {
+        $where = "$($s[1]) ($($s[0]))"
+        try { $k = Open-LGIdentityKey -View $s[0] -SubKey $s[1] -Writable $true; if (-not $k) { continue }
+              try { $v = $k.GetValue('AgentGuid'); if ($null -ne $v) { $old += "$v"; $k.DeleteValue('AgentGuid', $false) }; if ($null -ne $k.GetValue('AgentGuid')) { $left += $where } } finally { $k.Close() } }
+        catch { $left += "$where ($($_.Exception.Message))" }
+    }
+    if ($left.Count) { Exit-LG 1 "ForceReinstall: the agent was removed, but its identity AgentGuid could not be deleted from $($left -join '; '). Not installing, because the agent would register as the old device. Fix it and run the script again." }
+    $script:LGIdentityReset = $true
+    Write-LGLog "ForceReinstall: removed agent identity AgentGuid $(if ($old.Count) { ($old | Sort-Object -Unique) -join ', ' } else { '(none found)' }). The agent will register as a new device."
+}
+function Invoke-LGStaleCleanup($State, [switch]$Simple, [switch]$Force) {   # (c) Never for a Healthy install unless -Force ($ForceReinstall). -Simple: only MSI Simple's steps (service, MSI uninstall entries, folder; credentials step disabled, #8).
+    if ($State.State -ne 'Stale' -and -not $Force) { throw "Stale cleanup refused for state '$($State.State)'." }
+    Write-LGLog "$(if ($Force) { "ForceReinstall: removing the $($State.State) agent" } else { 'Stale install detected: cleaning up' }) before a fresh install$(if ($Simple) { ' (MSI Simple cleanup only)' })."
     if ($State.Service.Exists) {
         Stop-LGProcess; Assert-LGNotProtected "HKLM:\SYSTEM\CurrentControlSet\Services\$Service"
         try { $svc = Get-Service $Service -ErrorAction Stop; if ($svc.Status -ne 'Stopped') { if ($svc.Status -ne 'StopPending') { $svc.Stop() }; $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) } } catch { Write-LGLog "WARN: service stop: $($_.Exception.Message)" }   # Not Stop-Service: it blocks with no time limit.
@@ -699,7 +717,7 @@ function Exit-LG([int]$Code, [string]$Message, [string]$LogPath) {
     }
     $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry32').OpenSubKey('SOFTWARE\Liongard\LiongardAgent')
     $machineId = [bool]($k -and (($k.GetSubKeyNames() -contains 'MachineID') -or ($k.GetValueNames() -contains 'MachineID')))
-    Write-LGLog "Identity key HKLM\SOFTWARE\WOW6432Node\Liongard preserved (not modified by this script). MachineID present: $machineId"
+    Write-LGLog "Identity key HKLM\SOFTWARE\WOW6432Node\Liongard $(if ($script:LGIdentityReset) { 'AgentGuid reset by ForceReinstall' } else { 'preserved (not modified by this script)' }). MachineID present: $machineId"
     Write-LiongardDeployLogList
     exit $Code
 }
@@ -732,10 +750,21 @@ function Get-LGRetryLogPath {   # A new AgentInstall_<timestamp>.log for the ret
     }
 }
 
+function ConvertTo-LGBool($Value, [string]$Name) {   # An RMM can pass 'false' as a string, which PowerShell treats as true.
+    if ($Value -is [bool]) { return $Value }
+    if ("$Value" -match '^\s*\$?(true|false)\s*$') { return $Matches[1] -eq 'true' }
+    Exit-LG 1 "Configuration value [$Name] must be `$true or `$false (got '$Value'). Nothing was changed."
+}
+function Select-LGForceReinstall($State) {
+    if ($State.State -eq 'Updating') { Exit-LG 1 'An agent update is still in progress after waiting 2 minutes. Nothing was changed; run the script again later.' }
+    [bool]($ForceReinstall -and $State.State -eq 'Healthy')
+}
+
 # ---- Main ----
 trap { Exit-LG 1 "Unexpected error: $($_.Exception.Message)" }
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ForceReinstall = ConvertTo-LGBool $ForceReinstall 'ForceReinstall'
 try { [void](Initialize-LiongardDeployFolder -Folder $Folder -Secret $AgentTokenKey, $AgentTokenSecret) } catch { Exit-LG 1 "Deploy folder check failed: $($_.Exception.Message)" }
 foreach ($name in 'LiongardUrl', 'AgentTokenKey', 'AgentTokenSecret') { if ((Get-Variable $name -ValueOnly) -match '^(REPLACE_WITH_|\s*$)') { Exit-LG 1 "Configuration value [$name] must be set." } }
 if ($IncludeEnvironmentValue -and $Environment -match '^(REPLACE_WITH_|\s*$)') { Exit-LG 1 'Configuration value [Environment] must be set.' }
@@ -743,6 +772,9 @@ $prefix = $LiongardUrl.Trim() -replace '^https?://', '' -replace '/.*$', '' -rep
 if ($prefix -notmatch '^[A-Za-z0-9-]+$') { Exit-LG 1 "LiongardUrl '$LiongardUrl' is not a Liongard address such as us9.app.liongard.com or us9." }
 $LGHost = "$prefix.app.liongard.com"
 Invoke-LiongardLegacyCleanup
+$state = if ($CleanupPreviousAgents) { Get-LGState } else { Get-LGSimpleState }
+$force = Select-LGForceReinstall $state
+
 $msi = Join-Path (Initialize-LiongardDeployStage) 'LiongardAgent-lts.msi'; $log = Get-LiongardDeployLogPath -Prefix 'AgentInstall'
 foreach ($i in 1..3) {
     try { if (Test-Path -LiteralPath $msi) { Remove-LGPath $msi }; Invoke-WebRequest -Uri $InstallerUrl -OutFile $msi -UseBasicParsing -ErrorAction Stop; if ((Get-Item -LiteralPath $msi).Length -ge 1MB) { break } }
@@ -750,9 +782,12 @@ foreach ($i in 1..3) {
     if ($i -eq 3) { Exit-LG 1 "Installer download from $InstallerUrl failed." }
 }
 
-$state = if ($CleanupPreviousAgents) { Get-LGState } else { Get-LGSimpleState }
-if ($state.State -eq 'Updating') { Exit-LG 1 'An agent update is still in progress after waiting 2 minutes. Nothing was changed; run the script again later.' }
-if ($state.State -eq 'Stale') { Invoke-LGStaleCleanup $state -Simple:(-not $CleanupPreviousAgents) }
+if ($force) {   # The MSI is already downloaded, so a failed download never gets here.
+    Write-LGLog 'WARN: ForceReinstall is $true: the agent is removed and registers as a new device with this script''s token. The old platform record stays, offline, in the tenant that owns it; remove it in the Liongard UI.'
+    Invoke-LGStaleCleanup $state -Simple:(-not $CleanupPreviousAgents) -Force
+    Invoke-LGIdentityReset
+}
+elseif ($state.State -eq 'Stale') { Invoke-LGStaleCleanup $state -Simple:(-not $CleanupPreviousAgents) }
 elseif ($state.State -eq 'Healthy') {   # Normal upgrade path: install only when the MSI is strictly newer.
     $installed = ConvertTo-LGVersion (@($state.Products | Where-Object { -not $_.Bundle }) | Select-Object -First 1).Version
     $new = Get-LGMsiVersion $msi

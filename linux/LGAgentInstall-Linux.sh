@@ -9,12 +9,15 @@
 #   and troubleshooting are in the README under LINK.
 #   - Checks prerequisites and picks the x64 or arm64 installer.
 #   - Checks the existing agent, then the API token (a failure stops the run before any
-#     change, or is a WARN for a healthy agent). A healthy agent is never removed: it's
+#     change, or is a WARN for a healthy agent). By default a healthy agent is never removed: it's
 #     upgraded in place only when the installer is newer, otherwise the script exits 0
 #     without changes. A broken or incomplete install is removed before installing, after
 #     the environment and collision checks. The platform record is kept unless
 #     REMOVE_AGENT_FROM_PLATFORM=true, and is then deleted only when exactly one agent has
 #     the same environment and hostname.
+#   - FORCE_REINSTALL=true (off by default) also removes a healthy agent, deletes its identity and
+#     installs fresh with the agent token, so it registers as a new device. The installer is
+#     downloaded first. The old platform record stays, offline; remove it in the Liongard UI.
 #   - Matches the environment name through the Liongard API by default
 #     (ENABLE_ENVIRONMENT_MATCHING=true) and checks for machine-ID collisions. An
 #     environment that does not exist is left out with a WARN (or created when
@@ -26,7 +29,7 @@
 #   Requires:     root, Bash 4+, curl or wget, and jq for environment matching or platform removal.
 #                 Liongard API token and agent install token (key and secret for each).
 #   Author:       Liongard Partner Support
-#   Last updated: 2026-10-29
+#   Last updated: 2026-12-03
 #
 # LINK
 #   https://github.com/liongard/agent-scripts/blob/main/linux/README.md
@@ -93,6 +96,10 @@ CREATE_ENVIRONMENT_IF_MISSING=false
 # delete the matching agent record from the Liongard platform via the API.
 # Never applies to a healthy agent, which is not removed.
 REMOVE_AGENT_FROM_PLATFORM=false
+
+# true or false. When true, a healthy agent is also removed and installed fresh
+# as a new device with the agent token above. The old platform record stays, offline.
+FORCE_REINSTALL=false
 
 # Optional free-text description for the agent. Passed only when non-empty.
 AGENT_DESCRIPTION=""
@@ -173,6 +180,8 @@ readonly AGENT_INSTALL_DIR="/opt/liongard"
 readonly AGENT_BINARY_PATH="${AGENT_INSTALL_DIR}/LiongardAgent"
 readonly AGENT_CONFIG_PATH="${AGENT_INSTALL_DIR}/.config"
 readonly AGENT_CORE_SERVICE="liongard-agent"
+# Agent identity. Only FORCE_REINSTALL deletes it (reset_agent_identity).
+readonly AGENT_IDENTITY_FILE="/etc/liongard-agent/.machine-guid"
 
 # ============================================================
 # INTERNAL STATE — do not edit below this line
@@ -288,6 +297,7 @@ print_config_snapshot() {
     log_info "EnableEnvironmentMatching   : ${ENABLE_ENVIRONMENT_MATCHING}"
     log_info "CreateEnvironmentIfMissing  : ${CREATE_ENVIRONMENT_IF_MISSING}"
     log_info "RemoveAgentFromPlatform     : ${REMOVE_AGENT_FROM_PLATFORM}"
+    log_info "ForceReinstall              : ${FORCE_REINSTALL}"
     log_info "LogDirectory                : ${LOG_DIRECTORY}"
     log_info "LinuxArchitecture           : ${LINUX_ARCHITECTURE}"
     log_info "InstallerUrl                : ${INSTALLER_URL}"
@@ -322,6 +332,10 @@ validate_config() {
     assert_config_value "AGENT_TOKEN_SECRET" "${AGENT_TOKEN_SECRET}"
     if [[ "${INCLUDE_ENVIRONMENT_VALUE}" == true ]]; then
         assert_config_value "ENVIRONMENT"    "${ENVIRONMENT}"
+    fi
+    if [[ "${FORCE_REINSTALL}" != true && "${FORCE_REINSTALL}" != false ]]; then
+        log_error "FORCE_REINSTALL must be true or false (got '${FORCE_REINSTALL}'). Nothing was changed."
+        exit 2
     fi
     if [[ -n "${DOWNLOAD_DIRECTORY}" ]]; then
         log_warn "DOWNLOAD_DIRECTORY is deprecated and no longer used. The installer downloads to a private temporary directory, and the log goes to LOG_DIRECTORY [${LOG_DIRECTORY}]."
@@ -1337,7 +1351,7 @@ _core_unit_file() {
 _find_install_leftovers() {
     # Prints one leftover path per line: install folders and updater units that
     # invoke_liongard_agent_uninstall removes. The agent identity folder
-    # (/etc/liongard-agent) is kept by design and is not a leftover.
+    # (/etc/liongard-agent) is not a leftover; only FORCE_REINSTALL resets it.
     local path unit_dir unit_name
     for path in /opt/liongard /opt/liongard-agent /usr/local/liongard /etc/liongard; do
         if [[ -d "${path}" ]]; then printf '%s\n' "${path}"; fi
@@ -1492,6 +1506,22 @@ _remove_liongard_package() {
 
     # Reload systemd unit files after removal.
     _has_cmd systemctl && systemctl daemon-reload 2>/dev/null || true
+}
+
+# FORCE_REINSTALL only, after the removal. With no identity file and no config,
+# the installer mints a new identity, so the agent registers as a new device.
+reset_agent_identity() {
+    local old=""
+    if [[ -e "${AGENT_CONFIG_PATH}" ]]; then
+        log_error "FORCE_REINSTALL: ${AGENT_CONFIG_PATH} is still present after the removal, so the installer would reuse the old identity. Not installing."
+        exit 8
+    fi
+    [[ -f "${AGENT_IDENTITY_FILE}" ]] && old="$(tr -d '[:space:]' < "${AGENT_IDENTITY_FILE}" 2>/dev/null)"
+    if ! rm -f "${AGENT_IDENTITY_FILE}" "${AGENT_IDENTITY_FILE}.tmp" || [[ -e "${AGENT_IDENTITY_FILE}" || -L "${AGENT_IDENTITY_FILE}" ]]; then
+        log_error "FORCE_REINSTALL: the agent was removed, but its identity ${AGENT_IDENTITY_FILE} could not be deleted. Not installing, because the agent would register as the old device."
+        exit 8
+    fi
+    log_info "FORCE_REINSTALL: removed agent identity ${old:-(none found)} (${AGENT_IDENTITY_FILE}). The agent will register as a new device."
 }
 
 invoke_liongard_agent_uninstall() {
@@ -1978,21 +2008,28 @@ main() {
     # when both versions are readable and the installer is strictly newer.
     # Otherwise the agent's own updater timer keeps it current and the script
     # changes nothing. A stale install is removed in step 8, after the checks
-    # that can stop the run.
-    local upgrade_in_place=false
+    # that can stop the run. FORCE_REINSTALL=true removes a healthy one there too.
+    local upgrade_in_place=false force_reinstall=false
 
     get_install_state
 
     # The token is checked before anything changes on this machine. A stale
     # or missing agent stops here (exit 4) on a failure; a healthy agent is
     # only upgraded or left alone, neither of which needs the API.
-    if [[ "${_INSTALL_STATE}" == "Healthy" ]]; then
+    if [[ "${_INSTALL_STATE}" == "Healthy" && "${FORCE_REINSTALL}" == true ]]; then
+        check_api_access
+        force_reinstall=true
+    elif [[ "${_INSTALL_STATE}" == "Healthy" ]]; then
         check_api_access warn
     else
         check_api_access
     fi
 
-    if [[ "${_INSTALL_STATE}" == "Healthy" ]]; then
+    if [[ "${force_reinstall}" == true ]]; then
+        # Downloaded before anything is removed; a failed download exits 5 here.
+        download_installer
+        log_info "FORCE_REINSTALL=true: the healthy agent will be removed and installed fresh with the configured agent token."
+    elif [[ "${_INSTALL_STATE}" == "Healthy" ]]; then
         local installed_version="" installer_version=""
         installed_version="$(get_installed_agent_version)" || installed_version=""
         if [[ -z "${installed_version}" ]]; then
@@ -2089,10 +2126,13 @@ main() {
     # Leftovers are removed so the installer can't pick up an old config.
     # Platform record deletion only follows a removed local agent.
     local do_remote_deletion=false
-    case "${_INSTALL_STATE}" in
-        Stale)
+    case "${force_reinstall}/${_INSTALL_STATE}" in
+        false/Stale|true/Healthy)
             local had_agent=false
             is_agent_installed && had_agent=true
+            if [[ "${force_reinstall}" == true ]]; then
+                log_warn "FORCE_REINSTALL=true: the agent is removed and registers as a new device with this script's agent token. The old platform record stays, offline, in the tenant that owns it; remove it in the Liongard UI."
+            fi
             invoke_liongard_agent_uninstall
 
             if is_agent_installed; then
@@ -2104,19 +2144,26 @@ main() {
             if [[ "${#remaining[@]}" -gt 0 ]]; then
                 log_warn "Stale cleanup left: $(IFS=', '; printf '%s' "${remaining[*]}"). Continuing with a fresh install."
             fi
-            log_ok "Stale Liongard Agent install removed."
-            if [[ "${had_agent}" == true && "${REMOVE_AGENT_FROM_PLATFORM}" == true ]]; then
+            log_ok "${_INSTALL_STATE} Liongard Agent install removed."
+            if [[ "${force_reinstall}" == true ]]; then
+                reset_agent_identity
+            fi
+            if [[ "${_INSTALL_STATE}" == "Stale" && "${had_agent}" == true && "${REMOVE_AGENT_FROM_PLATFORM}" == true ]]; then
                 do_remote_deletion=true
             fi
             log_info "Proceeding with fresh install..."
             ;;
-        NotInstalled)
+        false/NotInstalled)
             log_info "No Liongard Agent installation detected. Proceeding with fresh install..."
             ;;
     esac
 
     if [[ "${REMOVE_AGENT_FROM_PLATFORM}" == true && "${do_remote_deletion}" == false ]]; then
-        log_info "REMOVE_AGENT_FROM_PLATFORM=true is ignored: no local agent was removed in this run."
+        if [[ "${force_reinstall}" == true ]]; then
+            log_info "REMOVE_AGENT_FROM_PLATFORM=true is ignored: it never applies to a forced reinstall of a healthy agent."
+        else
+            log_info "REMOVE_AGENT_FROM_PLATFORM=true is ignored: no local agent was removed in this run."
+        fi
     fi
 
     # ── Step 9: Optional remote platform agent deletion ────────────────

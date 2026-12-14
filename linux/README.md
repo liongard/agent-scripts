@@ -12,7 +12,7 @@
 What the install script does, in order:
 
 1. Checks the configuration and prerequisites, and picks the x64 or arm64 installer from `uname -m`.
-2. Checks for an existing agent (see [Existing install](#existing-install)). A healthy agent is never removed: it's upgraded in place only when the installer is newer, otherwise the script exits `0` without changes.
+2. Checks for an existing agent (see [Existing install](#existing-install)). A healthy agent is never removed, unless `FORCE_REINSTALL=true` (see [Forced reinstall](#forced-reinstall)): it's upgraded in place only when the installer is newer, otherwise the script exits `0` without changes.
 3. Checks that the API token works. If it doesn't, the script stops with exit `4` before changing anything. For a healthy agent, which needs no API call, it logs a WARN and carries on.
 4. Matches the environment name against your instance (`ENABLE_ENVIRONMENT_MATCHING=true` by default). If no environment matches, the agent is installed without one and a WARN is logged. See [Missing environment](#missing-environment).
 5. Looks up the machine ID in Liongard. If it's already registered under a different hostname, the script gives the new agent its own device ID, so it doesn't overwrite the other record.
@@ -40,7 +40,16 @@ The install script checks for an existing agent before it changes anything:
 - **Stale** (any leftover of an earlier install without the full set above: a service unit, binary, package, process, install folder or updater unit): after the API, environment and collision checks pass, it stops any agent processes still running from `/opt/liongard`, removes the leftovers, then installs. With `REMOVE_AGENT_FROM_PLATFORM=true`, it also deletes the platform record when the cleanup removed an agent.
 - **NotInstalled:** it installs.
 
-The installed version comes from `AGENT_VERSION` in `/opt/liongard/.config`, and the installer's version from the `version.txt` inside the `.run` installer. If either can't be read, or for `.deb` and `.rpm` installers, a healthy agent is left as it is. The agent identity in `/etc/liongard-agent` is never removed, so a reinstalled agent registers as the same agent.
+The installed version comes from `AGENT_VERSION` in `/opt/liongard/.config`, and the installer's version from the `version.txt` inside the `.run` installer. If either can't be read, or for `.deb` and `.rpm` installers, a healthy agent is left as it is. Without `FORCE_REINSTALL=true`, the agent identity in `/etc/liongard-agent` is never removed, so a reinstalled agent registers as the same agent.
+
+### Forced reinstall
+
+A healthy agent keeps its registration, so by default running the script over it never removes or re-registers it. To reinstall a healthy agent fresh, for example to move endpoints from another partner, set `FORCE_REINSTALL=true` with the API token and the agent install token to register with. For a healthy agent the script then:
+
+1. Checks the API token strictly. On a failure it exits `4` and nothing is changed.
+2. Downloads the installer before anything is removed (exit `5` on a failure, nothing changed), runs the environment and collision checks, logs a WARN that the agent registers again with the agent token, removes the agent with the stale-cleanup steps (services, updater units, package, processes, unit files, binaries and install folders, including the agent config), deletes the agent identity `/etc/liongard-agent/.machine-guid` and logs the old value, installs fresh with the agent token and validates it. If the agent config or the identity is still there after the removal, it exits `8` without installing.
+
+`FORCE_REINSTALL` accepts only `true` or `false`; any other value stops the script with exit `2`. The installer then creates a new MachineGuid, so the agent always registers as a new device with a new ID, even with a token for the same partner. The old record stays in the platform, offline, in whichever tenant owns it; the script never deletes it, so remove it in the Liongard UI. `REMOVE_AGENT_FROM_PLATFORM` doesn't apply. Every run with `FORCE_REINSTALL=true` reinstalls the agent, so set it back to `false` after the reinstall.
 
 ## Requirements
 
@@ -74,6 +83,7 @@ These are the install script's settings. The uninstall script has none. The conf
 | `ENABLE_ENVIRONMENT_MATCHING` | `true` | Matches `ENVIRONMENT` against your instance and corrects casing or punctuation. `false` uses the value exactly as written, without checking it. |
 | `CREATE_ENVIRONMENT_IF_MISSING` | `false` | `true` creates the environment in Liongard when it doesn't exist, using `ENVIRONMENT` as written. Only an exact name match (ignoring case) counts as existing. Needs `ENABLE_ENVIRONMENT_MATCHING=true` and an API token that is allowed to create environments. If creating fails, the agent is installed without an environment. |
 | `REMOVE_AGENT_FROM_PLATFORM` | `false` | When the script removes a stale local agent, also deletes the agent's record from Liongard, but only when exactly one record matches. See [How remote deletion picks the agent](#how-remote-deletion-picks-the-agent). Never applies to a healthy agent. |
+| `FORCE_REINSTALL` | `false` | `true` also removes a healthy agent and installs it fresh as a new device with the agent token, on every run. Any value other than `true` or `false` stops the script with exit `2`. See [Forced reinstall](#forced-reinstall). |
 | `AGENT_DESCRIPTION` | `""` | Agent description, passed only when set. |
 | `LOG_DIRECTORY` | `/var/log/liongard-agent` | Where the script log goes. Created root-only when missing. |
 | `LINUX_ARCHITECTURE` | `auto` | `auto` picks the installer from `uname -m` (`x86_64` → x64, `aarch64` → arm64). `x64` or `arm64` forces one. |
@@ -138,15 +148,15 @@ Current behavior. Standard exit codes across all scripts are planned in [#11](ht
 
 | Code | Meaning |
 |---|---|
-| `0` | Installed (or upgraded) and validated, or a healthy agent is already installed and wasn't changed. |
+| `0` | Installed (or upgraded, or force-reinstalled) and validated, or a healthy agent is already installed and wasn't changed. |
 | `1` | Unexpected failure. |
 | `2` | A required setting is missing or invalid. |
 | `3` | A prerequisite is missing (not root, no `curl` or `wget`, no `jq` when needed, unsupported architecture or installer type). |
-| `4` | The API token check failed (except for a healthy agent, where it's a WARN), the environment name matches more than one environment, the environment API call failed, or the collision check's API call failed with `API_FAILURE_BEHAVIOR=conservative`. Nothing on the machine has been changed. |
-| `5` | The installer download failed. |
+| `4` | The API token check failed (except for a healthy agent without `FORCE_REINSTALL=true`, where it's a WARN), the environment name matches more than one environment, the environment API call failed, or the collision check's API call failed with `API_FAILURE_BEHAVIOR=conservative`. Nothing on the machine has been changed. |
+| `5` | The installer download failed. With `FORCE_REINSTALL=true`, a healthy agent hasn't been removed. |
 | `6` | The install command failed. |
 | `7` | The install finished, but validation failed: the agent service isn't running. |
-| `8` | The stale-install cleanup failed: the agent is still detected afterwards. |
+| `8` | The stale-install cleanup (or the forced removal) failed: the agent is still detected afterwards, or, with `FORCE_REINSTALL=true`, the agent config or identity is still there. |
 
 ## Logs and files
 
